@@ -223,9 +223,52 @@ Item {
       && Array.isArray(record.pool.accounts) && record.pool.accounts.length > 0
   }
 
+  // ------------------------------------------------- pool visibility
+  //
+  // Accounts hidden from (or forced into) the pooled totals, per agent:
+  // { "claude": { "a@b.c": "hide" } }. Display only: CPAMC never hears of it,
+  // so a hidden account keeps serving. Kept in a state file rather than
+  // shell.json so the panel and IPC can change it without the settings
+  // writer; watched, so edits from anywhere apply at once.
+  readonly property string visibilityPath: (Quickshell.env("XDG_STATE_HOME") || home + "/.local/state")
+    + "/omarchy/agents/pool-visibility.json"
+  property var poolVisibility: ({})
+  readonly property string poolAutoHide: String(setting("poolAutoHide", "Long waits"))
+
+  FileView {
+    id: visibilityFile
+    path: root.visibilityPath
+    watchChanges: true
+    atomicWrites: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      try {
+        var data = JSON.parse(text() || "{}")
+        root.poolVisibility = data && typeof data.agents === "object" && data.agents ? data.agents : ({})
+      } catch (error) { root.poolVisibility = ({}) }
+    }
+    onLoadFailed: root.poolVisibility = ({})
+  }
+
+  // value: "hide", "show" (count it even when auto would hide it) or "" (auto).
+  function setAccountVisibility(agentId, key, value) {
+    if (!agentId || !key) return
+    var next = JSON.parse(JSON.stringify(poolVisibility || {}))
+    var mine = next[agentId] || {}
+    if (value === "hide" || value === "show") mine[key] = value
+    else delete mine[key]
+    if (Object.keys(mine).length) next[agentId] = mine
+    else delete next[agentId]
+    poolVisibility = next
+    visibilityFile.setText(JSON.stringify({ version: 1, agents: next }, null, 2) + "\n")
+  }
+
   property var enabledProviders: {
     var rev = dataRevision
     var syncRev = syncRevision
+    var vis = poolVisibility
+    var autoHide = poolAutoHide
     var result = []
     var localIds = {}
     var cpamcOnly = false
@@ -291,6 +334,9 @@ Item {
     // When CPAMC holds the agent's accounts, the pool's numbers replace the
     // agent's own sign-in everywhere — routed or not, only CPAMC is shown.
     var pool = record.pool && Array.isArray(record.pool.accounts) && record.pool.accounts.length ? record.pool : null
+    // Every reader of the pool (meters, bar, header, rows) sees who's hidden.
+    if (pool) pool = Object.assign({}, pool, { visibility: {
+      overrides: poolVisibility[String(record.id)] || ({}), autoHide: poolAutoHide } })
     var pooled = !!pool
     var poolStale = pooled && pool.accounts.every(function(a) { return a.stale === true || a.status === "disabled" })
 

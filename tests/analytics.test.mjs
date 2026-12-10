@@ -364,3 +364,125 @@ test("every CPAMC account is listed and kickable", () => {
   assert.deepEqual(s.kickable.map((a) => a.id), ["c", "e"])
   assert.equal(s.direct, undefined)
 })
+
+// ------------------------------------------------- hiding from pool totals
+// The screenshot case: one Pro is weekly-full for 20h, its 5h never started;
+// the other has room.
+const pro = (email, w5, wk, status = "ok") => ({ id: "claude-" + email, email, plan: "pro", priority: 0, status, windows: [w5, wk] })
+const SPENT = pro("full@x", win(18000, 0, 5, false), win(604800, 1, 20.5), "limited")
+const ROOMY = pro("room@x", win(18000, 0, 5, false), win(604800, 0.44, 138))
+const withVis = (pool, overrides = {}, autoHide) => ({ ...pool, visibility: { overrides, autoHide } })
+
+test("a weekly-full account leaves the pool totals on its own", () => {
+  const pool = withVis({ routed: true, accounts: [SPENT, ROOMY] }, {})
+  const s = A.poolSummary(pool, NOW)
+  const by = Object.fromEntries(s.accounts.map((a) => [a.email, a]))
+  assert.equal(by["full@x"].hidden, true)
+  assert.equal(by["full@x"].hideReason, "auto")
+  assert.equal(by["room@x"].hidden, false)
+  // Hidden is not disabled: still listed, still kickable, still counted as an account.
+  assert.equal(s.total, 2)
+  assert.deepEqual(s.kickable.map((a) => a.email).sort(), ["full@x", "room@x"])
+  const limits = A.poolLimits(pool, NOW)
+  // The one account left is shown as itself: 0% session, 44% weekly.
+  assert.deepEqual(limits.map((l) => [l.title, Math.round(l.percent * 100)]), [["Session", 0], ["Weekly", 44]])
+  assert.equal(limits[0].subtitle, "1 Pro counted · 1 hidden")
+  assert.equal(A.limitWindows({ limits })[0].subtitle, "1 Pro counted · 1 hidden")
+  assert.equal(A.poolPlanLine(pool, NOW), "Pool · 2 Pro · 1 hidden")
+})
+
+test("a spent longer window makes the shorter ones count as spent", () => {
+  // Auto-hide off: the full account stays in, but its untouched 5h is out of reach.
+  const pool = withVis({ routed: true, accounts: [SPENT, ROOMY] }, {}, "Off")
+  const limits = A.poolLimits(pool, NOW)
+  close(limits[0].percent, 0.5)   // was 0%: (1 + 0) / 2
+  close(limits[1].percent, 0.72)
+  assert.match(A.limitDetail(A.limitWindows({ limits })[0], NOW), /^1\/2 have room · frees up in 20h 30m/)
+  // A weekly behind a spent 5h keeps its own number: its room comes back.
+  const fiveFull = A.accountView(pro("five@x", win(18000, 1, 2), win(604800, 0.3, 90)), NOW)
+  assert.equal(fiveFull.windows[1].blockedMs, -1)
+  close(fiveFull.windows[1].effective, 0.3)
+  assert.equal(fiveFull.hidden, false)   // out for 2h only: not auto-hidden by default
+  // A weekly that resets before a spent 5h lifts can't be used either.
+  const late = A.accountView(pro("late@x", win(18000, 1, 4), win(604800, 0.3, 3)), NOW)
+  assert.equal(late.windows[1].effective, 1)
+})
+
+test("blocking stays inside a group", () => {
+  const a = A.accountView({ id: "g", status: "ok", windows: [
+    { ...win(604800, 1, 50), group: "Claude/GPT" }, { ...win(18000, 0.2, 2), group: "Claude/GPT" },
+    { ...win(18000, 0.1, 2), group: "Gemini" }] }, NOW)
+  assert.equal(a.windows[1].effective, 1)
+  close(a.windows[2].effective, 0.1)
+  assert.equal(a.hidden, false)   // Gemini still has room: not limited, not hidden
+})
+
+test("auto-hide modes", () => {
+  assert.equal(A.autoHideMode(undefined), "long")
+  assert.equal(A.autoHideMode("Long waits"), "long")
+  assert.equal(A.autoHideMode("Any full"), "any")
+  assert.equal(A.autoHideMode("Off"), "off")
+  assert.equal(A.autoHideMode(false), "off")
+  const five = pro("five@x", win(18000, 1, 2), win(604800, 0.3, 90), "limited")
+  assert.equal(A.accountView(five, NOW, 0, { autoHide: "Long waits" }).hidden, false)
+  assert.equal(A.accountView(five, NOW, 0, { autoHide: "Any full" }).hidden, true)
+  assert.equal(A.accountView(SPENT, NOW, 0, { autoHide: "Off" }).hidden, false)
+})
+
+test("you can hide any account, and count an auto-hidden one", () => {
+  const pool = { routed: true, accounts: [SPENT, ROOMY, pro("third@x", win(18000, 0.6, 3), win(604800, 0.2, 100))] }
+  // Hide a healthy one by hand: it serves, but leaves the totals.
+  const manual = withVis(pool, { "third@x": "hide" })
+  const s = A.poolSummary(manual, NOW)
+  assert.equal(s.accounts.find((a) => a.email === "third@x").hideReason, "manual")
+  assert.equal(s.hidden.length, 2)
+  assert.deepEqual(A.poolLimits(manual, NOW).map((l) => Math.round(l.percent * 100)), [0, 44])
+  // Count the weekly-full one anyway.
+  const shown = withVis(pool, { "full@x": "show" })
+  const limits = A.poolLimits(shown, NOW)
+  assert.equal(limits[0].subtitle, "3 Pro pooled")
+  close(limits[0].percent, (1 + 0 + 0.6) / 3)
+  // Overrides key on the email, whatever the case, or the id.
+  assert.equal(A.visibilityKey({ id: "x", email: "A@X" }), "a@x")
+  assert.equal(A.accountView(ROOMY, NOW, 0, { overrides: { "claude-room@x": "hide" } }).hidden, true)
+})
+
+test("toggling flips what you see and falls back to auto when it agrees", () => {
+  const vis = (o) => ({ overrides: o })
+  const auto = A.accountView(SPENT, NOW, 0, vis({}))
+  assert.equal(A.nextVisibility(auto), "show")          // hidden by auto → count it
+  const counted = A.accountView(SPENT, NOW, 0, vis({ "full@x": "show" }))
+  assert.equal(A.nextVisibility(counted), "")           // back to auto, which hides it
+  const healthy = A.accountView(ROOMY, NOW, 0, vis({}))
+  assert.equal(A.nextVisibility(healthy), "hide")
+  const hid = A.accountView(ROOMY, NOW, 0, vis({ "room@x": "hide" }))
+  assert.equal(A.nextVisibility(hid), "")
+})
+
+test("everything spent: the auto-hidden come back as full; everything hidden by hand: blank", () => {
+  const both = { routed: true, accounts: [SPENT, pro("full2@x", win(18000, 0.2, 1), win(604800, 1, 30), "limited")] }
+  const limits = A.poolLimits(withVis(both, {}), NOW)
+  assert.deepEqual(limits.map((l) => Math.round(l.percent * 100)), [100, 100])
+  assert.equal(limits[0].subtitle, "2 Pro pooled · all full")
+  assert.match(A.limitDetail(A.limitWindows({ limits })[1], NOW), /^0\/2 have room · frees up in 20h 30m/)
+  const hand = withVis({ routed: true, accounts: [SPENT, ROOMY] }, { "full@x": "hide", "room@x": "hide" })
+  assert.deepEqual(A.poolLimits(hand, NOW), [])
+})
+
+test("a tier with nothing counted hands the meters to the next", () => {
+  const top = { ...SPENT, priority: 10 }
+  const low = { ...pro("low@x", win(18000, 0.3, 2), win(604800, 0.5, 100)), priority: 0 }
+  const low2 = { ...pro("low2@x", win(18000, 0.1, 2), win(604800, 0.1, 100)), priority: 0 }
+  const s = A.poolSummary(withVis({ routed: true, accounts: [top, low, low2] }, {}), NOW)
+  assert.equal(s.servingIndex, 1)   // CPAMC overflows to the tier with room
+  assert.equal(s.pooledIndex, 1)
+  const limits = A.poolLimits(withVis({ routed: true, accounts: [top, low, low2] }, {}), NOW)
+  assert.equal(limits[0].subtitle, "2 Pro pooled · 1 hidden")
+  close(limits[1].percent, 0.3)
+})
+
+test("auto-hidden accounts in the pooled tier say when they're back", () => {
+  const pool = withVis({ routed: true, accounts: [SPENT, ROOMY, pro("third@x", win(18000, 0.6, 3), win(604800, 0.2, 100))] }, {})
+  const limits = A.poolLimits(pool, NOW)
+  assert.match(A.limitDetail(A.limitWindows({ limits })[1], NOW), /\+1 back in 20h 30m$/)
+})

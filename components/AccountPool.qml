@@ -33,6 +33,8 @@ Column {
   signal selectionCleared()
   signal tierToggled(int priority, bool expanded)
   signal accountCollapseToggled(string id, bool collapsed)
+  signal hideToggled(string id)
+  signal hideSelectionRequested()
 
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property var tiers: summary ? summary.tiers : []
@@ -43,6 +45,10 @@ Column {
     for (var i = 0; i < list.length; i++) if (selection[list[i].id]) n++
     return n
   }
+  // Hide/Show for the selection: Show when every selected account is hidden.
+  readonly property var selectedAccounts: summary ? summary.accounts.filter(function(a) { return selection[a.id] === true }) : []
+  readonly property bool selectionHidden: selectedAccounts.length > 0 && selectedAccounts.every(function(a) { return a.hidden })
+  readonly property int hiddenCount: summary ? summary.hidden.length : 0
   readonly property int liveCount: summary
     ? summary.kickable.filter(function(a) { return a.status !== "disabled" && a.status !== "expired" }).length : 0
   readonly property string blockedReason: !canKick ? "Kicking isn't available for " + agentName + " accounts."
@@ -82,6 +88,7 @@ Column {
         anchors.baseline: title.baseline
         text: !pool.summary ? "" : (pool.single ? "" : pool.summary.open + "/" + pool.summary.total + " open · ")
           + (pool.summary.routed ? "CPAMC" : "not routed")
+          + (pool.hiddenCount > 0 && !pool.single ? " · " + pool.hiddenCount + " hidden" : "")
         color: pool.summary && !pool.summary.routed ? "#e0af68" : pool.dim
         font.family: pool.fontFamily
         font.pixelSize: Style.font.caption
@@ -93,6 +100,20 @@ Column {
       anchors.verticalCenter: parent.verticalCenter
       spacing: Style.space(4)
 
+      Button {
+        visible: pool.selectedAccounts.length > 0 && !pool.single
+        iconText: pool.selectionHidden ? "󰈈" : "󰈉"
+        iconSize: Style.font.caption
+        text: pool.selectionHidden ? "Show" : "Hide"
+        fontSize: Style.font.caption
+        foreground: pool.foreground
+        fontFamily: pool.fontFamily
+        verticalPadding: Style.space(2)
+        tooltipText: (pool.selectionHidden ? "Count the selected accounts in the pooled totals again"
+          : "Leave the selected accounts out of the pooled totals and the bar — they keep serving as usual")
+          + ". Shortcut: Shift+H"
+        onClicked: pool.hideSelectionRequested()
+      }
       Button {
         visible: pool.selectedCount > 0 && !(pool.kicker && pool.kicker.running)
         text: "Clear"
@@ -166,7 +187,7 @@ Column {
     Column {
       id: tierBlock
       // The row stays put across refreshes; only what it shows changes.
-      readonly property var modelData: pool.tiers[index] || ({ accounts: [], windows: [], plans: [], label: "", open: 0, total: 0, priority: 0 })
+      readonly property var modelData: pool.tiers[index] || ({ accounts: [], windows: [], plans: [], hidden: [], label: "", open: 0, total: 0, priority: 0 })
       required property int index
       readonly property bool expanded: pool.single || pool.tierExpanded(modelData, index)
       width: list.width
@@ -201,7 +222,8 @@ Column {
           anchors.leftMargin: Style.space(8)
           anchors.verticalCenter: parent.verticalCenter
           text: tierBlock.modelData.label.toUpperCase() + "  " + tierBlock.modelData.open + "/" + tierBlock.modelData.total
-            + (tierBlock.index === 0 ? "  serving" : "  overflow")
+            + (tierBlock.index === (pool.summary ? pool.summary.servingIndex : 0) ? "  serving" : "  overflow")
+            + (tierBlock.modelData.hidden.length ? "  · " + tierBlock.modelData.hidden.length + " hidden" : "")
           color: pool.dim
           font.family: pool.fontFamily
           font.pixelSize: Style.font.caption
@@ -288,6 +310,9 @@ Column {
             selectable: !pool.single && pool.canKick
             collapsed: pool.accountCollapsed(modelData, tierBlock.modelData.accounts.length)
             onCollapseToggled: pool.accountCollapseToggled(modelData.id, !collapsed)
+            // Hiding one of one would leave nothing to show.
+            canHide: !pool.single
+            onHideToggled: pool.hideToggled(modelData.id)
             selected: pool.selection[modelData.id] === true
             kicking: !!pool.kicker && pool.kicker.runningIds[modelData.id] === true
             // cpamc-login signs in Codex and Claude accounts.

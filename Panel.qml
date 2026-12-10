@@ -120,6 +120,73 @@ Panel {
     kickSelection = ({})
   }
 
+  // ---------------------------------------------------- hiding from totals
+  // Hiding only takes an account out of the pooled meters and the bar; it
+  // keeps serving, stays listed and is still kicked with the rest.
+
+  function poolSummaryFor(agentId) {
+    for (var i = 0; i < providers.length; i++)
+      if (providers[i].providerId === agentId && providers[i].pool)
+        return A.poolSummary(providers[i].pool, Date.now(), inUseMs)
+    return null
+  }
+
+  // Flip whether one account counts toward the selected agent's totals.
+  function toggleAccountHidden(id) {
+    var summary = provider ? poolSummaryFor(provider.providerId) : null
+    var account = summary ? summary.accounts.filter(function(a) { return a.id === id })[0] : null
+    if (account) usage.setAccountVisibility(provider.providerId, account.key, A.nextVisibility(account))
+  }
+
+  // Shift+H and the action bar: hide the selected accounts, or bring them
+  // all back when every one of them is already hidden.
+  function toggleHideSelection() {
+    var summary = provider ? poolSummaryFor(provider.providerId) : null
+    if (!summary) return
+    var chosen = summary.accounts.filter(function(a) { return root.kickSelection[a.id] === true })
+    if (chosen.length === 0) return
+    var reveal = chosen.every(function(a) { return a.hidden })
+    for (var i = 0; i < chosen.length; i++) {
+      var a = chosen[i]
+      if (reveal) usage.setAccountVisibility(provider.providerId, a.key, a.autoHidden ? "show" : "")
+      else usage.setAccountVisibility(provider.providerId, a.key, a.autoHidden ? "" : "hide")
+    }
+    kickSelection = ({})
+  }
+
+  // IPC: find an account by email, id, or a unique part of either.
+  function setVisibilityByName(agentId, who, mode) {
+    var summary = poolSummaryFor(String(agentId))
+    if (!summary) return "no CPAMC pool for " + agentId
+    var needle = String(who || "").toLowerCase()
+    var exact = summary.accounts.filter(function(a) { return a.key === needle || a.id.toLowerCase() === needle })
+    var found = exact.length ? exact : summary.accounts.filter(function(a) {
+      return needle !== "" && (a.key.indexOf(needle) >= 0 || a.id.toLowerCase().indexOf(needle) >= 0) })
+    if (found.length === 0) return "no " + agentId + " account matches " + who
+    if (found.length > 1) return who + " matches " + found.length + " accounts: " + found.map(function(a) { return a.email }).join(", ")
+    var a = found[0]
+    // hide/show say what you want to see, storing an override only where
+    // auto disagrees; auto hands the account back to the rule.
+    var value = mode === "hide" ? (a.autoHidden ? "" : "hide")
+      : mode === "show" ? (a.autoHidden ? "show" : "") : ""
+    usage.setAccountVisibility(String(agentId), a.key, value)
+    return "ok"
+  }
+
+  function hiddenList() {
+    var lines = []
+    for (var i = 0; i < providers.length; i++) {
+      if (!providers[i].pool) continue
+      var summary = A.poolSummary(providers[i].pool, Date.now(), inUseMs)
+      summary.accounts.forEach(function(a) {
+        if (a.hidden || a.override !== "")
+          lines.push(providers[i].providerId + "\t" + a.email + "\t" + (a.hidden ? "hidden" : "counted")
+            + " (" + (a.override === "" ? "auto" : "you") + ")")
+      })
+    }
+    return lines.length ? lines.join("\n") : "no hidden accounts"
+  }
+
   function toggleKickSelection(id) {
     var next = Object.assign({}, kickSelection)
     if (next[id]) delete next[id]
@@ -230,6 +297,13 @@ Panel {
     function details(): void { root.open(); root.showDetails() }
     // Sign a CPAMC account in again: `omarchy-shell omaagents login codex a@b.c`.
     function login(agent: string, email: string): string { return loginRunner.toggle(agent, email) }
+    // Hide an account from the pooled totals (it keeps serving), bring it
+    // back, or hand it back to auto-hide: `omarchy-shell omaagents
+    // hideAccount claude a@b.c`. A unique part of the email will do.
+    function hideAccount(agent: string, who: string): string { return root.setVisibilityByName(agent, who, "hide") }
+    function unhideAccount(agent: string, who: string): string { return root.setVisibilityByName(agent, who, "show") }
+    function autoAccount(agent: string, who: string): string { return root.setVisibilityByName(agent, who, "auto") }
+    function hiddenAccounts(): string { return root.hiddenList() }
     function kick(): string {
       var kicker = root.provider ? root.kickerFor(root.provider.providerId) : null
       if (!kicker) return "no kick tool for this agent"
@@ -258,6 +332,10 @@ Panel {
         var busy = pool.accounts.filter(function(a) { return a.status === "running" }).length
         if (!pool.single) lines.push(busy + " in use now")
         if (pool.idle.length) lines.push(pool.idle.length + " not started — kick from the panel (Shift+K)")
+        pool.hidden.forEach(function(a) {
+          lines.push("Hidden from totals: " + (root.showAccount ? a.email : "1 account")
+            + (a.hideReason === "auto" ? " (full" + (a.freeInMs > 0 ? ", back in " + A.formatDuration(a.freeInMs) : "") + ")" : ""))
+        })
       }
       if (!root.barLimits.length) lines.push("Limits unavailable")
       if (root.refreshing && Date.now() - root.manualRefreshAtMs < 20000) lines.push("Refreshing usage…")
@@ -340,6 +418,8 @@ Panel {
         if (t === "r" || t === "R") root.refreshNow()
         // Plain k scrolls (the shell's vim keys), so the kick is Shift+K.
         else if (t === "K" && root.page === "glance") root.kickAccounts()
+        // Plain h switches agent, so hiding the selection is Shift+H.
+        else if (t === "H" && root.page === "glance") root.toggleHideSelection()
         else if (root.page === "details" && (t === "\b" || t === "\x7f")) root.showGlance()
         else if (root.page === "details" && t >= "1" && t <= "9" && Number(t) <= details.pills.length)
           root.pickPeriod(details.pills[Number(t) - 1].kind)
@@ -405,6 +485,8 @@ Panel {
             onAccountToggled: function(id) { root.toggleKickSelection(id) }
             onKickRequested: root.kickAccounts()
             onKickSelectionCleared: root.kickSelection = ({})
+            onAccountHideToggled: function(id) { root.toggleAccountHidden(id) }
+            onHideSelectionRequested: root.toggleHideSelection()
             onAccountCollapseToggled: function(id, collapsed) {
               var next = Object.assign({}, root.collapsedAccounts)
               next[id] = collapsed

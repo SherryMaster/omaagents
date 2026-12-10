@@ -36,6 +36,8 @@ Column {
   signal kickSelectionCleared()
   signal tierToggled(int priority, bool expanded)
   signal accountCollapseToggled(string id, bool collapsed)
+  signal accountHideToggled(string id)
+  signal hideSelectionRequested()
 
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property var limits: A.limitWindows(provider)
@@ -240,6 +242,8 @@ Column {
     onSelectionCleared: glance.kickSelectionCleared()
     onTierToggled: function(priority, expanded) { glance.tierToggled(priority, expanded) }
     onAccountCollapseToggled: function(id, collapsed) { glance.accountCollapseToggled(id, collapsed) }
+    onHideToggled: function(id) { glance.accountHideToggled(id) }
+    onHideSelectionRequested: glance.hideSelectionRequested()
   }
 
   // ---------- The period's figures

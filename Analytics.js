@@ -514,7 +514,9 @@ function limitWindows(p) {
       percent: percent, resetAt: String(entry.resetsAt || ""), spanMs: windowSpanMs(entry.label) }
     // Pooled windows bring their own pace (the accounts' average) and
     // open/total counts; a single reset date cannot describe them.
-    if (entry.pool) { w.pool = entry.pool; w.pace = Number(entry.pace); w.subtitle = String(entry.subtitle || "") }
+    if (entry.pool) { w.pool = entry.pool; w.pace = Number(entry.pace) }
+    // A pooled window says what it pools; a lone one may say what's hidden.
+    if (String(entry.subtitle || "") !== "") w.subtitle = String(entry.subtitle)
     out.push(w)
   }
   return out
@@ -692,12 +694,77 @@ function liveWindow(w, nowMs) {
 
 var IN_USE_MS = 3 * 60000
 
+// A spent window blocks the other windows of its group until it resets. A
+// window whose own horizon (its reset, or its whole length when it hasn't
+// started) ends before the block lifts can't be drawn on at all, so in pool
+// totals it counts as spent: a weekly-full account's untouched 5h window is
+// not 100% of a session's room. A window that outlasts the block (a weekly
+// behind a spent 5h) keeps its real number, because its room comes back.
+function markBlocked(windows) {
+  var until = {}
+  for (var i = 0; i < windows.length; i++) {
+    var w = windows[i], g = w.group || ""
+    if (w.percent >= 1 && w.resetMs > 0 && !(until[g] >= w.resetMs)) until[g] = w.resetMs
+  }
+  for (var j = 0; j < windows.length; j++) {
+    var x = windows[j], block = until[x.group || ""] || -1
+    var horizon = x.started && x.resetMs > 0 ? x.resetMs : x.lengthSec * 1000
+    x.blockedMs = block > 0 && x.percent < 1 && horizon <= block ? block : -1
+    x.effective = x.blockedMs > 0 ? 1 : Math.min(1, x.percent)
+  }
+  return windows
+}
+
+// ------------------------------------------------- hiding from pool totals
+//
+// A hidden account keeps serving and stays listed; it only stops counting
+// toward the pooled meters (and the bar). Two sources:
+//   auto: it can't serve for a long while (default: a window longer than a
+//         session is spent, so it's out for more than AUTO_HIDE_MS);
+//   you:  a per-account override, "hide" or "show", which beats auto.
+// Overrides are keyed by email (stable across re-logins), else by id.
+
+var AUTO_HIDE_MS = 6 * 3600 * 1000
+
+// "Long waits" (default) | "Any full" | "Off", as the setting spells them.
+function autoHideMode(value) {
+  var text = String(value === undefined || value === null ? "" : value).toLowerCase()
+  if (value === false || text === "off" || text === "never" || text === "false") return "off"
+  if (text.indexOf("any") === 0) return "any"
+  return "long"
+}
+
+function visibilityKey(a) {
+  return String(a && (a.email || a.id) || "").toLowerCase()
+}
+
+// The override that flips what an account shows as now: hiding a counted
+// account, or counting a hidden one. Clears the override when auto already
+// agrees, so the account follows auto again from there.
+function nextVisibility(view) {
+  if (!view) return ""
+  if (view.hidden) return view.autoHidden ? "show" : ""
+  return view.autoHidden ? "" : "hide"
+}
+
+function applyVisibility(view, visibility) {
+  var overrides = visibility && visibility.overrides || {}
+  var mode = autoHideMode(visibility ? visibility.autoHide : undefined)
+  var override = overrides[view.key] || overrides[view.id] || ""
+  view.override = override === "hide" || override === "show" ? override : ""
+  view.autoHidden = view.status === "limited" && mode !== "off"
+    && (mode === "any" || !(view.freeInMs > 0) || view.freeInMs > AUTO_HIDE_MS)
+  view.hidden = view.override === "hide" || view.override !== "show" && view.autoHidden
+  view.hideReason = view.override === "hide" ? "manual" : view.hidden ? "auto" : ""
+  return view
+}
+
 // idle: nothing counting down yet, so a kick starts its clock.
 // Every account is kickable, whatever its state: the kick is the user's call.
 // quiet: counting down, but no use for a while; it reads as idle too.
 // running: served tokens within the last inUseMs. limited: a window is full.
-function accountView(a, nowMs, inUseMs) {
-  var windows = ((a && a.windows) || []).map(function(w) { return liveWindow(w, nowMs) })
+function accountView(a, nowMs, inUseMs, visibility) {
+  var windows = markBlocked(((a && a.windows) || []).map(function(w) { return liveWindow(w, nowMs) }))
   var view = { id: String(a.id || a.email || ""), email: String(a.email || ""), plan: String(a.plan || ""),
     planLabel: planLabel(a.plan), priority: num(a.priority), windows: windows, note: String(a.note || ""),
     stale: a.stale === true, freeInMs: -1, kickable: true,
@@ -723,11 +790,13 @@ function accountView(a, nowMs, inUseMs) {
     view.status = recent ? "running" : "quiet"
   }
   view.usable = view.status === "idle" || view.status === "quiet" || view.status === "running"
-  return view
+  view.key = visibilityKey(a)
+  return applyVisibility(view, visibility)
 }
 
 function poolSummary(pool, nowMs, inUseMs) {
-  var accounts = ((pool && pool.accounts) || []).map(function(a) { return accountView(a, nowMs, inUseMs) })
+  var visibility = pool && pool.visibility || null
+  var accounts = ((pool && pool.accounts) || []).map(function(a) { return accountView(a, nowMs, inUseMs, visibility) })
   accounts.sort(function(x, y) {
     return y.priority - x.priority || planRank(x.plan) - planRank(y.plan)
       || (x.email < y.email ? -1 : x.email > y.email ? 1 : 0)
@@ -740,30 +809,49 @@ function poolSummary(pool, nowMs, inUseMs) {
     tier.accounts.push(a)
     if (tier.plans.indexOf(a.planLabel) < 0) tier.plans.push(a.planLabel)
   }
+  var routing = -1, pooledIndex = -1
   for (var t = 0; t < tiers.length; t++) {
     var tr = tiers[t]
     tr.label = tr.plans.join(" · ")
     tr.counted = tr.accounts.filter(function(x) { return x.usable || x.status === "limited" })
+    // What the pooled meters average: the counted accounts nobody hid.
+    tr.visible = tr.counted.filter(function(x) { return !x.hidden })
+    tr.hidden = tr.accounts.filter(function(x) { return x.hidden && x.status !== "disabled" })
+    // Accounts auto-hidden because they're out; their room comes back.
+    tr.returning = tr.counted.filter(function(x) { return x.hideReason === "auto" })
     tr.open = tr.accounts.filter(function(x) { return x.usable }).length
     tr.total = tr.accounts.filter(function(x) { return x.status !== "disabled" }).length
-    tr.windows = poolWindows(tr.counted)
+    // A tier whose every counted account is hidden still folds to numbers:
+    // the auto-hidden ones, which say how spent it is.
+    tr.pooled = tr.visible.length ? tr.visible : tr.returning
+    tr.windows = poolWindows(tr.pooled)
+    if (routing < 0 && tr.open > 0) routing = t
+    if (pooledIndex < 0 && tr.visible.length > 0) pooledIndex = t
   }
   var active = accounts.filter(function(x) { return x.status !== "disabled" })
   return {
     routed: !!(pool && pool.routed), endpoint: String(pool && pool.endpoint || ""),
     accounts: accounts, tiers: tiers,
+    // CPAMC serves from the highest tier with room; with none, the top one.
+    servingIndex: routing < 0 ? 0 : routing,
+    // The tier the meters pool: the highest with an account that counts.
+    // -1 when every account is hidden (see poolLimits).
+    pooledIndex: pooledIndex,
+    autoHide: autoHideMode(visibility ? visibility.autoHide : undefined),
     // One account to work with: the panel drops the pool vocabulary and
     // reads like any single account that happens to go through CPAMC.
     single: active.length === 1, only: active.length === 1 ? active[0] : null,
     open: accounts.filter(function(x) { return x.usable }).length,
     total: accounts.filter(function(x) { return x.status !== "disabled" }).length,
+    hidden: accounts.filter(function(x) { return x.hidden && x.status !== "disabled" }),
     kickable: accounts.filter(function(x) { return x.kickable }),
     idle: accounts.filter(function(x) { return x.status === "idle" })
   }
 }
 
 // The tier's windows grouped by length: average use and pace over the
-// accounts that have it, and the soonest moment any of it frees up.
+// accounts that have it, and the soonest moment any of it frees up. A window
+// blocked by a spent longer one counts as spent (see markBlocked).
 function poolWindows(accounts) {
   var byKey = {}, order = []
   for (var i = 0; i < accounts.length; i++) {
@@ -780,48 +868,70 @@ function poolWindows(accounts) {
   order.sort(function(x, y) { return groupOrder.indexOf(x.group) - groupOrder.indexOf(y.group) || x.length - y.length })
   return order.map(function(o) {
     var length = o.length, group = o.group
-    var list = byKey[o.key], used = 0, pace = 0, next = -1, freeing = -1
+    var list = byKey[o.key], used = 0, pace = 0, next = -1, freeing = -1, full = 0
     for (var k = 0; k < list.length; k++) {
       var w = list[k].w
-      used += Math.min(1, w.percent)
-      pace += w.pace || 0
+      var blocked = w.blockedMs > 0
+      var effective = w.effective !== undefined ? w.effective : Math.min(1, w.percent)
+      used += effective
+      // Out of reach is neither ahead of pace nor under it.
+      pace += blocked ? 1 : (w.pace || 0)
       if (w.started && w.resetMs > 0 && (next < 0 || w.resetMs < next)) next = w.resetMs
-      if (w.percent >= 1 && w.resetMs > 0 && (freeing < 0 || w.resetMs < freeing)) freeing = w.resetMs
+      var frees = blocked ? w.blockedMs : w.percent >= 1 && w.resetMs > 0 ? w.resetMs : -1
+      if (frees > 0) { full++; if (freeing < 0 || frees < freeing) freeing = frees }
     }
     return { lengthSec: length, group: group,
       title: (group ? group + " " : "") + poolWindowTitle(length),
       short: (group ? group.split("/")[0] + " " : "") + poolWindowShort(length),
       percent: list.length ? used / list.length : 0, pace: list.length ? pace / list.length : -1,
-      accounts: list.length, full: list.filter(function(x) { return x.w.percent >= 1 }).length,
+      accounts: list.length, full: full,
       nextResetMs: next, freeInMs: freeing }
   })
 }
 
-// The primary tier's windows in the shape of a record's `limits`, so the bar
+// The pooled tier's windows in the shape of a record's `limits`, so the bar
 // and the limit meters draw a pool the way they draw one account. A tier
 // with one account holding capacity is that account: its own windows, reset
-// dates and pace, with nothing averaged.
+// dates and pace, with nothing averaged. Hidden accounts stay out; when the
+// only accounts left are auto-hidden ones (everything is spent), they come
+// back in, so the meters say "full" rather than nothing. Accounts you hid
+// yourself never come back: hide them all and the meters go blank.
 function poolLimits(pool, nowMs) {
   var summary = poolSummary(pool, nowMs)
-  var tier = summary.tiers[0]
+  var tier = summary.pooledIndex >= 0 ? summary.tiers[summary.pooledIndex] : summary.tiers[0]
   if (!tier) return []
-  if (tier.counted.length <= 1) {
-    var one = tier.counted[0] || summary.only
+  var members = summary.pooledIndex >= 0 ? tier.visible : tier.returning
+  var exhausted = summary.pooledIndex < 0 && members.length > 0
+  var hidden = summary.hidden.length
+  // One account to work with needs no word on what the pool leaves out.
+  var note = summary.single ? "" : hidden > 0 && !exhausted ? hidden + " hidden" : exhausted ? "all full" : ""
+  if (members.length <= 1) {
+    var one = members[0] || (summary.only && !summary.only.hidden ? summary.only : null)
     if (!one) return []
     return one.windows.map(function(w) {
       var prefix = w.group ? w.group + " " : ""
       var label = prefix + (w.lengthSec <= 6 * 3600 ? poolWindowShort(w.lengthSec) + " window" : w.lengthSec <= 8 * 86400 ? "Weekly (7-day)"
         : "Monthly (" + Math.round(w.lengthSec / 86400) + "-day)")
-      return { label: label, title: prefix + poolWindowTitle(w.lengthSec), percent: Math.min(1, w.percent),
-        resetsAt: w.started && w.resetMs > 0 ? new Date(nowMs + w.resetMs).toISOString() : "" }
+      var blocked = w.blockedMs > 0
+      var out = { label: label, title: prefix + poolWindowTitle(w.lengthSec),
+        percent: blocked ? 1 : Math.min(1, w.percent),
+        resetsAt: blocked ? new Date(nowMs + w.blockedMs).toISOString()
+          : w.started && w.resetMs > 0 ? new Date(nowMs + w.resetMs).toISOString() : "" }
+      if (note !== "") out.subtitle = (exhausted ? "" : "1 " + one.planLabel + " counted · ") + note
+      return out
     })
   }
   return tier.windows.map(function(w) {
     var reset = w.freeInMs > 0 ? w.freeInMs : w.nextResetMs
+    // Auto-hidden accounts of this tier: the soonest one back.
+    var back = -1, returning = exhausted ? [] : tier.returning
+    for (var i = 0; i < returning.length; i++)
+      if (returning[i].freeInMs > 0 && (back < 0 || returning[i].freeInMs < back)) back = returning[i].freeInMs
     return { label: w.title, title: w.title, percent: w.percent, pace: w.pace,
       resetsAt: reset > 0 ? new Date(nowMs + reset).toISOString() : "",
-      subtitle: tier.counted.length + " " + tier.label + " pooled",
+      subtitle: members.length + " " + tier.label + " pooled" + (note !== "" ? " · " + note : ""),
       pool: { open: tier.open, total: tier.total, full: w.full, accounts: w.accounts,
+        hidden: hidden, returning: returning.length, backAt: back > 0 ? nowMs + back : 0,
         nextResetAt: w.nextResetMs > 0 ? nowMs + w.nextResetMs : 0,
         freeAt: w.freeInMs > 0 ? nowMs + w.freeInMs : 0 } }
   })
@@ -836,13 +946,17 @@ function poolDetail(w, nowMs) {
   else if (p.nextResetAt > nowMs) parts.push("next reset " + formatDuration(p.nextResetAt - nowMs))
   var words = paceWords(w.percent, isFinite(w.pace) ? w.pace : -1)
   if (words !== "") parts.push(words)
+  // An auto-hidden account rejoins the totals once it frees up.
+  if (p.backAt > nowMs) parts.push("+" + p.returning + " back in " + formatDuration(p.backAt - nowMs))
   return parts.join(" · ")
 }
 
-// "Pool · 3 Plus + 4 Free" for the header's plan line.
+// "Pool · 3 Plus + 4 Free" for the header's plan line, "· 1 hidden" when
+// some of them stay out of the totals.
 function poolPlanLine(pool, nowMs) {
   var summary = poolSummary(pool, nowMs)
-  if (summary.single) return summary.only.planLabel + " · via CPAMC"
+  if (summary.single) return summary.only.planLabel + " · via CPAMC" + (summary.only.hidden ? " · hidden" : "")
   var parts = summary.tiers.map(function(t) { return t.total + " " + t.label })
   return (summary.routed ? "Pool · " : "CPAMC · ") + parts.join(" + ")
+    + (summary.hidden.length ? " · " + summary.hidden.length + " hidden" : "")
 }

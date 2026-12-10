@@ -25,6 +25,8 @@ Item {
   property bool showPlan: true
   // Off when this is the only account: the kick can only mean it.
   property bool selectable: true
+  // Off when this is the only account: hiding it would leave nothing.
+  property bool canHide: true
   property real inUseMs: 180000
   property int ordinal: 0
   property color foreground: Color.foreground
@@ -32,11 +34,25 @@ Item {
   signal toggled()
   signal signInRequested()
   signal collapseToggled()
+  signal hideToggled()
 
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property bool kickable: !!account && account.kickable
   readonly property bool needsSignIn: !!account && account.status === "expired" && canSignIn
   readonly property var windows: account && account.windows ? account.windows : []
+  // Out of the pooled totals (by you, or because it's out for hours). It
+  // still serves; only the meters above and the bar leave it out.
+  readonly property bool hiddenFromTotals: !!account && account.hidden === true
+  readonly property string hideText: {
+    var a = account
+    if (!a) return ""
+    if (a.hideReason === "manual") return "Hidden from the pool totals by you — it still serves as usual. Click the eye to count it again"
+    if (a.hideReason === "auto") return "Hidden from the pool totals while it's full"
+      + (a.freeInMs > 0 ? " (back in " + A.formatDuration(a.freeInMs) + ")" : "")
+      + " — it still serves as usual. Click the eye to count it anyway"
+    if (a.override === "show") return "Counted in the pool totals although it's full (you chose). Click the eye to let auto-hide take it out"
+    return "Counted in the pool totals. Click the eye to leave it out — it keeps serving as usual"
+  }
   readonly property bool hasGroups: windows.some(function(w) { return w.group !== "" })
   readonly property string name: showEmail ? String(account ? account.email : "") : "Account " + ordinal
   // The fullest started window, for the folded header.
@@ -74,7 +90,8 @@ Item {
       var paceText = w.started ? A.paceWords(w.percent, w.pace) : ""
       lines.push(w.name + ": " + Math.round(w.percent * 100) + "% used"
         + (w.started ? " · resets in " + A.formatDuration(w.resetMs) : " · not started")
-        + (paceText !== "" ? " · " + paceText : ""))
+        + (paceText !== "" ? " · " + paceText : "")
+        + (w.blockedMs > 0 ? " · out of reach for " + A.formatDuration(w.blockedMs) + " (counts as spent)" : ""))
     }
     if (a.status === "running") lines.push("In use — " + (a.recentTokens > 0
       ? A.formatTokens(a.recentTokens) + " tokens in the last " + A.formatDuration(row.inUseMs)
@@ -86,6 +103,7 @@ Item {
     if (a.stale) lines.push("Last check failed — numbers may be old")
     if (kickable && selectable) lines.push(selected ? "Click to deselect" : "Click to select for a kick")
     lines.push(collapsed ? "Click ▸ to show its windows" : "Click ▾ to fold it to one line")
+    if (canHide) lines.push(hideText)
     if (signingIn) lines.push("Waiting for you to click Continue in its browser window — click here to stop")
     else if (needsSignIn) lines.push("Click to sign in again — opens this account's own browser window")
     return lines.join("\n")
@@ -116,6 +134,7 @@ Item {
 
     // Line one: checkbox, name, plan, status.
     Item {
+      id: headerLine
       width: parent.width
       implicitHeight: Math.max(nameText.implicitHeight, box.height)
 
@@ -179,13 +198,29 @@ Item {
         id: peakText
         // Folded, the header still says how full the fullest window is.
         visible: row.collapsed && !!row.peak
-        anchors.right: statusText.left
+        anchors.right: eyeText.left
         anchors.rightMargin: visible ? Style.space(8) : 0
         anchors.verticalCenter: parent.verticalCenter
         text: visible ? row.peak.short + " " + Math.round(row.peak.percent * 100) + "%" : ""
         color: visible ? palette.usageColor(row.peak.percent) : row.dim
         font.family: row.fontFamily
         font.pixelSize: Style.font.caption
+      }
+      // Whether the account counts toward the pooled totals: an open eye
+      // (dim) when it does, a slashed one when it doesn't. Click to flip.
+      Text {
+        id: eyeText
+        readonly property bool shown: row.canHide
+        anchors.right: statusText.left
+        anchors.rightMargin: shown ? Style.space(8) : 0
+        anchors.verticalCenter: parent.verticalCenter
+        width: shown ? implicitWidth : 0
+        visible: shown
+        text: row.hiddenFromTotals ? "󰈉" : "󰈈"
+        color: eyeArea.containsMouse ? row.foreground
+          : row.hiddenFromTotals && row.account.hideReason === "manual" ? Color.accent : row.dim
+        font.family: row.fontFamily
+        font.pixelSize: Style.font.body
       }
       Text {
         id: statusText
@@ -205,6 +240,7 @@ Item {
       width: parent.width - x
       spacing: Style.space(3)
       visible: !row.collapsed && row.windows.length > 0
+      opacity: row.hiddenFromTotals ? 0.5 : 1
 
       Repeater {
         // Counted, not the array itself: a new array would rebuild every row.
@@ -305,9 +341,23 @@ Item {
     onClicked: row.collapseToggled()
   }
 
+  MouseArea {
+    id: eyeArea
+    // The eye and a little room around it; above the row, so a click here
+    // hides or counts the account rather than selecting it.
+    visible: eyeText.shown
+    x: content.x + eyeText.x - Style.space(4)
+    y: content.y + headerLine.y - Style.space(2)
+    width: eyeText.width + Style.space(8)
+    height: headerLine.height + Style.space(4)
+    hoverEnabled: true
+    cursorShape: Qt.PointingHandCursor
+    onClicked: row.hideToggled()
+  }
+
   PanelToolTip {
-    visible: (area.containsMouse || chevronArea.containsMouse) && row.tooltip !== ""
-    text: row.tooltip
+    visible: (area.containsMouse || chevronArea.containsMouse || eyeArea.containsMouse) && row.tooltip !== ""
+    text: eyeArea.containsMouse ? row.hideText : row.tooltip
     fontFamily: row.fontFamily
   }
 }

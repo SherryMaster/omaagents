@@ -166,6 +166,56 @@ or checkbox — the kick can only mean it. Likewise, a serving tier left with a
 single account that has capacity shows that account's windows, not an
 average.
 
+**Spent and hidden accounts.** An account that can't serve shouldn't make
+the pool look roomier than it is. Two rules keep the totals honest:
+
+- *Out of reach counts as spent.* A spent window blocks the account's other
+  windows of the same group until it resets. A window that would reset
+  before the block lifts (or, unstarted, whose whole length fits inside it)
+  can't be drawn on, so the pooled meters count it as 100%: a weekly-full
+  account's untouched 5h window no longer adds a 0% to the session average.
+  A window that outlasts the block (a weekly behind a spent 5h) keeps its
+  real number, because its room comes back. The row itself still shows the
+  raw numbers; its tooltip says "out of reach for 20h (counts as spent)".
+- *Hidden accounts stay out of the totals.* A hidden account is left out
+  of the pooled meters, the bar figures and the "N pooled" count. It is not
+  disabled: CPAMC never hears about it, so it keeps serving, stays listed,
+  and is still kicked with the rest.
+
+Accounts are hidden two ways:
+
+| | When | Comes back |
+|---|---|---|
+| **Auto** (`poolAutoHide`, default `Long waits`) | it's full and can't serve for more than 6 hours (a weekly or monthly window is spent). `Any full` also hides 5h-full accounts; `Off` hides nothing on its own | by itself, the moment it frees up |
+| **You** | click the eye on its row, or select rows and press **Hide** / Shift+H | when you click the eye again (or **Show**) |
+
+Your choice beats auto both ways: the eye on an auto-hidden account counts
+it anyway, and a hidden-by-you account stays out even with room. Clicking
+the eye when auto already agrees just hands the account back to auto.
+Choices are saved per agent and email in
+`~/.local/state/omarchy/agents/pool-visibility.json`, so they survive
+re-logins and restarts, and edits to that file apply at once.
+
+How the meters read with hidden accounts:
+
+- The meters pool the highest-priority tier that still has a counted
+  account; when the top tier is all spent, CPAMC overflows to the next tier
+  and so do the meters (the tier header's "serving" follows it).
+- One counted account left reads as that account ("1 Pro counted · 1
+  hidden"), its own reset and pace; several read as an average ("3 Plus
+  pooled · 1 hidden"), and the line under each meter adds when the first
+  auto-hidden account rejoins ("+1 back in 20h 34m").
+- Everything spent: the auto-hidden accounts come back in, so the meters
+  say 100% and when room frees up ("2 Pro pooled · all full") instead of
+  going blank. Hide every account yourself and the meters do go blank.
+- Session, weekly and monthly windows all follow the same rules, and
+  Antigravity's model groups block only their own group: a spent Claude/GPT
+  weekly makes its Claude/GPT 5h count as spent, never Gemini's.
+- The header adds "· 1 hidden", the accounts line "· 1 hidden", each tier
+  header its own count, and the bar tooltip lists every hidden account
+  (with "full, back in 20h 34m" for auto ones). Hidden rows show the eye
+  slashed and their meters dimmed.
+
 **Accounts.** Accounts group into tiers by CPAMC `priority` — the highest
 tier serves while any of it has room, lower tiers are overflow and fold into
 a one-line summary until clicked. Each account shows its name, plan and
@@ -426,8 +476,9 @@ only adds the meter and the spent-of-funded line under the real figure.
 - Failed refreshes retain last known limits and mark them stale, with their
   age, in the bar tooltip and under the meters. Automatic refresh continues.
 - Glance: `h`/`l` or the header chips switch agent, `r` refreshes, Shift+K
-  kicks the selected (or every live) pooled account, Enter opens Details, Esc
-  closes. Clicking an account marked `▲ sign in →` signs it in again.
+  kicks the selected (or every live) pooled account, Shift+H hides the
+  selected accounts from the pooled totals (or shows them again when all are
+  hidden), Enter opens Details, Esc closes. Clicking an account marked `▲ sign in →` signs it in again.
 - Details: `←`/`→` step the period, `1`–`5` pick Today/7D/30D/Cycle/All,
   `j`/`k` scroll, Esc or Backspace go back. Closing the popup returns to the
   glance.
@@ -435,6 +486,10 @@ only adds the meter and the spent-of-funded line under the real figure.
 - IPC: `omarchy-shell omaagents <open|close|toggle|refresh|next|details|kick>`,
   and `omarchy-shell omaagents login <codex|claude> <email>` to sign an
   account in again (again cancels).
+- IPC for the pooled totals, matching an email, id, or a unique part of
+  either: `omarchy-shell omaagents hideAccount claude a@b.c` leaves it out,
+  `unhideAccount` counts it (even while auto-hidden), `autoAccount` hands it
+  back to auto-hide, and `hiddenAccounts` lists what's hidden or overridden.
 
 ## Settings
 
@@ -447,6 +502,7 @@ top-level keys can be set with
 | `glancePeriod` | `"Today"` | Period on the glance: `Today`, `7D`, `30D` or `Cycle` |
 | `showAccount` | `true` | Show the account email (turn off for screen sharing) |
 | `inUseMinutes` | `3` | A pooled account reads "in use" while it served tokens within this many minutes |
+| `poolAutoHide` | `"Long waits"` | Leave spent pool accounts out of the totals: `Long waits` (out for more than 6 hours), `Any full`, or `Off` (only the ones you hide) |
 | `refreshIntervalSec` | `300` | Refresh of agents without a faster cadence (Fireworks billing), and discovery of new ones |
 | `fastIntervalSec` | `5` | Claude and Codex local usage refresh while the panel is open |
 | `syncMode` | `"Off"` | `"On"` writes this machine's snapshot and merges the others |
