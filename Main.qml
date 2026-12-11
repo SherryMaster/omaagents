@@ -282,7 +282,9 @@ Item {
       if (!providerEnabled(id)) continue
       if (cpamcOnly && !cpamcHolds(record)) continue
       var display = displayProvider(record)
-      if (providerHasData(display)) result.push(display)
+      // An agent CPAMC holds accounts for keeps its tab even when every
+      // account is hidden from the totals (its meters go blank, nothing else).
+      if (cpamcHolds(record) || providerHasData(display)) result.push(display)
     }
     // An agent that only ever ran on another machine has no local record, but
     // its synced numbers still deserve a tab. Rate limits stay blank — they

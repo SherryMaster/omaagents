@@ -207,7 +207,10 @@ How the meters read with hidden accounts:
   auto-hidden account rejoins ("+1 back in 20h 34m").
 - Everything spent: the auto-hidden accounts come back in, so the meters
   say 100% and when room frees up ("2 Pro pooled · all full") instead of
-  going blank. Hide every account yourself and the meters do go blank.
+  going blank. Hide every account yourself (a lone account too) and the
+  meters do go blank, but the agent keeps its tab and its accounts so
+  you can count them again. A tab only goes away once CPAMC holds no
+  accounts for that agent (its auth files are removed).
 - Session, weekly and monthly windows all follow the same rules, and
   Antigravity's model groups block only their own group: a spent Claude/GPT
   weekly makes its Claude/GPT 5h count as spent, never Gemini's.

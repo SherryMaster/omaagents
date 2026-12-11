@@ -32,6 +32,21 @@ fi
 # panel lists CPAMC's providers and nothing else.
 held=" $("$PLUGIN_DIR/account-pool" --held 2>/dev/null || echo '*') "
 
+# An agent CPAMC no longer holds is never collected again, so its stored
+# record would keep the last pool it saw (and its tab) forever. Drop that
+# pool; with no CPAMC accounts left the panel leaves the agent out.
+if [[ $held != " * " ]]; then
+  for record in "$USAGE_DIR"/*.json; do
+    [[ -f $record ]] || continue
+    agent="${record##*/}"
+    agent="${agent%.json}"
+    [[ $held == *" $agent "* ]] && continue
+    jq -e '.pool.source? == "cpamc"' "$record" >/dev/null 2>&1 || continue
+    tmp=$(mktemp "$USAGE_DIR/.$agent.XXXXXX")
+    if jq -c 'del(.pool)' "$record" >"$tmp"; then mv "$tmp" "$record"; else rm -f "$tmp"; fi
+  done
+fi
+
 wanted() {
   local agent="$1"
   [[ -n ${excluded[$agent]} ]] && return 1

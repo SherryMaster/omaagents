@@ -167,6 +167,20 @@ Column {
     }
   }
 
+  // Every account hidden by hand: the meters have nothing to pool. Say so
+  // rather than leave a gap; the eyes below bring them back.
+  Text {
+    visible: !!glance.poolSummary && glance.limits.length === 0
+      && glance.poolSummary.total > 0 && glance.poolSummary.hidden.length >= glance.poolSummary.total
+    width: parent.width
+    text: (glance.poolSummary && glance.poolSummary.single ? "This account is" : "Every account is")
+      + " hidden from the totals and the bar. It keeps serving — click an eye below to count it again."
+    color: glance.dim
+    font.family: glance.fontFamily
+    font.pixelSize: Style.font.caption
+    wrapMode: Text.WordWrap
+  }
+
   // ---------- Limits, or the prepaid balance
   Column {
     visible: glance.limits.length > 0 || !!(glance.provider && glance.provider.balance)

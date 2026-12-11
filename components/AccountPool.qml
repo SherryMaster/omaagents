@@ -88,7 +88,7 @@ Column {
         anchors.baseline: title.baseline
         text: !pool.summary ? "" : (pool.single ? "" : pool.summary.open + "/" + pool.summary.total + " open · ")
           + (pool.summary.routed ? "CPAMC" : "not routed")
-          + (pool.hiddenCount > 0 && !pool.single ? " · " + pool.hiddenCount + " hidden" : "")
+          + (pool.hiddenCount > 0 ? " · " + (pool.single ? "hidden" : pool.hiddenCount + " hidden") : "")
         color: pool.summary && !pool.summary.routed ? "#e0af68" : pool.dim
         font.family: pool.fontFamily
         font.pixelSize: Style.font.caption
@@ -101,7 +101,7 @@ Column {
       spacing: Style.space(4)
 
       Button {
-        visible: pool.selectedAccounts.length > 0 && !pool.single
+        visible: pool.selectedAccounts.length > 0
         iconText: pool.selectionHidden ? "󰈈" : "󰈉"
         iconSize: Style.font.caption
         text: pool.selectionHidden ? "Show" : "Hide"
@@ -310,8 +310,7 @@ Column {
             selectable: !pool.single && pool.canKick
             collapsed: pool.accountCollapsed(modelData, tierBlock.modelData.accounts.length)
             onCollapseToggled: pool.accountCollapseToggled(modelData.id, !collapsed)
-            // Hiding one of one would leave nothing to show.
-            canHide: !pool.single
+            canHide: true
             onHideToggled: pool.hideToggled(modelData.id)
             selected: pool.selection[modelData.id] === true
             kicking: !!pool.kicker && pool.kicker.runningIds[modelData.id] === true

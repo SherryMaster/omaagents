@@ -486,3 +486,15 @@ test("auto-hidden accounts in the pooled tier say when they're back", () => {
   const limits = A.poolLimits(pool, NOW)
   assert.match(A.limitDetail(A.limitWindows({ limits })[1], NOW), /\+1 back in 20h 30m$/)
 })
+
+test("the only account can be hidden too: its meters go blank, it stays listed", () => {
+  const solo = withVis({ routed: true, accounts: [ROOMY] }, { "room@x": "hide" })
+  const s = A.poolSummary(solo, NOW)
+  assert.equal(s.single, true)
+  assert.equal(s.only.hidden, true)
+  assert.equal(s.only.hideReason, "manual")
+  assert.equal(s.hidden.length, s.total)
+  assert.equal(s.accounts.length, 1)
+  assert.deepEqual(A.poolLimits(solo, NOW), [])
+  assert.match(A.poolPlanLine(solo, NOW), / · hidden$/)
+})
